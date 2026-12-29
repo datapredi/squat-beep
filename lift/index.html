@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f2436"><title>槓鈴動作分析</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0 auto;max-width:640px;background:#0f2436;color:#eef4f8;font:17px/1.6 -apple-system,"PingFang TC",sans-serif;padding:calc(env(safe-area-inset-top) + 14px) 14px calc(env(safe-area-inset-bottom) + 30px)}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:22px 0 6px;color:#ffd166}p{margin:6px 0;color:#b9c7d3}
+button,select,label.f{font:inherit;font-weight:600;border:0;border-radius:12px;padding:12px;background:#1f4059;color:#fff;display:block;width:100%;text-align:center}
+.r{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}.r3{grid-template-columns:repeat(3,1fr)}.on{background:#ffd166;color:#2b2000}
+.go{background:#7be08a;color:#0b2212;font-size:21px;margin-top:14px}button:disabled{opacity:.4}
+#stage{position:relative;touch-action:none;user-select:none;-webkit-user-select:none}#pick,#out{width:100%;display:block;border-radius:10px;background:#000}
+input[type=range]{width:100%;height:36px}#v{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
+#msg{color:#ffd166;min-height:1.6em}[hidden]{display:none!important}ul{padding-left:22px;margin:6px 0}
+@media print{body{background:#fff;color:#000;max-width:none}.np{display:none!important}h2{color:#000}p{color:#333}#out{width:auto;max-width:100%;max-height:20cm;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style></head><body>
+<h1>槓鈴動作分析</h1><p class="np">影片只在這支手機裡算，不會上傳。</p>
+<video id="v" muted playsinline preload="auto"></video>
+<div id="setup" class="np">
+<label class="f go">選影片<input id="file" type="file" accept="video/*" hidden></label>
+<div id="step2" hidden>
+<h2>1. 選一組的開始和結束</h2><p>開始要選槓不動的那一刻：深蹲、肩推站好，硬舉槓在地上。</p>
+<div id="stage"><canvas id="pick"></canvas></div><input id="seek" type="range" min="0" max="1" step="0.01" value="0">
+<div class="r"><button id="s0">設成開始</button><button id="s1">設成結束</button></div>
+<h2>2. 圈住槓片</h2><p>在上面的畫面，從近的那片槓片中心按住，拖到槓片邊緣。</p>
+<div class="r r3" id="kind"></div>
+<select id="dia"><option value="45">圈的是 20 公斤大片（45 公分）</option><option value="26.6">圈的是 5 公斤片（約 26.6 公分）</option><option value="32">圈的是 10 公斤片（約 32 公分）</option></select>
+<button id="run" class="go" disabled>開始分析</button></div></div>
+<p id="msg"></p>
+<div id="res" hidden><canvas id="out" width="1080" height="1640"></canvas>
+<div class="r np"><button id="play">播放</button><button id="slow">慢動作</button></div><input class="np" id="pos" type="range" min="0" max="1" step="1" value="0">
+<h2>結果</h2><ul id="sum"></ul>
+<div class="r r3 np"><button id="png">存圖</button><button id="mp4">存影片</button><button id="pdf">存 PDF</button></div><button id="again" class="np">換一組</button>
+<p>只比同一組、同樣拍法的趨勢。斜拍時角度可能差 5–10 度，被槓片擋住的關節不準。</p></div>
+<script type="module">
+const $=i=>document.getElementById(i),q=new URLSearchParams(location.search),FPS=+q.get('fps')||20,DT=1/FPS,W=720;
+const BIG=q.get('m')!=='full',LIB='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0',MODEL='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_'+(BIG?'heavy':'full')+'/float16/latest/pose_landmarker_'+(BIG?'heavy':'full')+'.task';
+const v=$('v'),pc=$('pick'),px=pc.getContext('2d'),work=document.createElement('canvas'),wx=work.getContext('2d',{willReadFrequently:true}),half=document.createElement('canvas'),hx=half.getContext('2d',{willReadFrequently:true});
+let H=1280,t0=null,t1=null,circ=null,kind='squat',D=null,PL=null,busy=false,url=null;
+const say=s=>$('msg').textContent=s,nm=(a)=>[...a].sort((x,y)=>x-y),med=a=>nm(a)[a.length>>1],mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
+// ---- 影片 ----
+const seek=t=>new Promise((ok,no)=>{if(Math.abs(v.currentTime-t)<1e-4&&v.readyState>=2)return ok();const T=setTimeout(()=>no('影片讀不到 '+t.toFixed(1)+' 秒'),8000);v.addEventListener('seeked',()=>{clearTimeout(T);ok()},{once:true});v.currentTime=t});
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(f);say('讀影片…');v.src=url;
+ try{await new Promise((ok,no)=>{v.onloadeddata=ok;v.onerror=()=>no('這個影片格式打不開');v.load();v.play().then(()=>v.pause()).catch(()=>{})});H=Math.round(W*v.videoHeight/v.videoWidth);
+ for(const[c,k]of[[work,1],[half,.5],[pc,1]]){c.width=W*k;c.height=Math.round(H*k)}t0=0;t1=v.duration;circ=null;$('seek').max=v.duration;$('seek').value=0;$('step2').hidden=false;$('res').hidden=true;await seek(.01);paint();label();say('')}catch(x){say(String(x))}};
+function paint(){px.drawImage(v,0,0,W,H);if(circ){px.strokeStyle='#7be08a';px.lineWidth=5;px.beginPath();px.arc(circ[0],circ[1],circ[2],0,7);px.stroke();px.fillStyle='#7be08a';px.beginPath();px.arc(circ[0],circ[1],8,0,7);px.fill()}}
+let sk=0;$('seek').oninput=async()=>{if(sk)return sk=2;sk=1;do{sk=1;try{await seek(+$('seek').value)}catch{}paint()}while(sk===2);sk=0};
+function label(){$('s0').textContent='開始 '+t0.toFixed(1)+' 秒';$('s1').textContent='結束 '+t1.toFixed(1)+' 秒';$('run').disabled=!circ||t1-t0<2}
+$('s0').onclick=()=>{t0=+$('seek').value;if(t1<=t0)t1=v.duration;circ=null;paint();label();say('現在圈住槓片')};$('s1').onclick=()=>{t1=+$('seek').value;label()};
+const at=e=>{const b=pc.getBoundingClientRect();return[(e.clientX-b.left)/b.width*W,(e.clientY-b.top)/b.height*H]};let drag=null;
+pc.onpointerdown=async e=>{const p=at(e);pc.setPointerCapture(e.pointerId);drag=p;if(Math.abs(v.currentTime-t0)>.02){$('seek').value=t0;try{await seek(t0)}catch{}}circ=[...p,10];paint()};
+pc.onpointermove=e=>{if(!drag)return;const p=at(e);circ=[drag[0],drag[1],Math.max(10,Math.hypot(p[0]-drag[0],p[1]-drag[1]))];paint()};
+pc.onpointerup=()=>{if(!drag)return;drag=null;if(circ[2]<25){circ=null;say('圈太小，從中心拖到槓片邊緣')}else{snap();say('')}paint();label()};
+for(const[k,n]of[['squat','深蹲'],['deadlift','硬舉'],['press','肩推']]){const b=document.createElement('button');b.textContent=n;b.className=k===kind?'on':'';b.onclick=()=>{kind=k;[...$('kind').children].forEach(x=>x.className='');b.className='on'};$('kind').append(b)}
+// ---- 追槓片大圓：找「圓內外亮度差」最大的圓 ----
+const CT=[...Array(90)].map((_,i)=>[Math.cos(i*Math.PI/45),Math.sin(i*Math.PI/45)]);let G,gw,gh,sign=1;
+function gray(){hx.drawImage(v,0,0,half.width,half.height);const d=hx.getImageData(0,0,gw=half.width,gh=half.height).data,a=new Float32Array(gw*gh);for(let i=0;i<a.length;i++)a[i]=.299*d[i*4]+.587*d[i*4+1]+.114*d[i*4+2];
+ G=new Float32Array(a);for(let y=1;y<gh-1;y++)for(let x=1;x<gw-1;x++){const i=y*gw+x;G[i]=(a[i]*4+(a[i-1]+a[i+1]+a[i-gw]+a[i+gw])*2+a[i-gw-1]+a[i-gw+1]+a[i+gw-1]+a[i+gw+1])/16}}
+function edge(x,y,r){let s=0,n=0;for(const[c,k]of CT){const a=(x+(r+4)*c)|0,b=(y+(r+4)*k)|0,e=(x+(r-4)*c)|0,f=(y+(r-4)*k)|0;if(a<0||b<0||e<0||f<0||a>=gw||e>=gw||b>=gh||f>=gh)continue;s+=Math.max(-10,Math.min(60,sign*(G[b*gw+a]-G[f*gw+e])));n++}return n>45?s/n:-99}
+function fit(cx,cy,r0,span,lo,hi,pen){let b=[-1e9];for(let dx=-span;dx<=span;dx+=4)for(let dy=-span;dy<=span;dy+=4)for(let r=lo;r<=hi;r+=2){const s=edge(cx+dx,cy+dy,r)-pen*Math.hypot(dx,dy);if(s>b[0])b=[s,cx+dx,cy+dy,r]}
+ const o=b;for(let dx=-4;dx<=4;dx++)for(let dy=-4;dy<=4;dy++)for(let r=o[3]-3;r<=o[3]+3;r++){const s=edge(o[1]+dx,o[2]+dy,r)-pen*Math.hypot(o[1]+dx-cx,o[2]+dy-cy);if(s>b[0])b=[s,o[1]+dx,o[2]+dy,r]}return b}
+function snap(){gray();const[x,y,r]=circ.map(z=>z/2);sign=1;const A=fit(x,y,r,12,r*.85|0,r*1.15|0,.05);sign=-1;const B=fit(x,y,r,12,r*.85|0,r*1.15|0,.05);const b=A[0]>=B[0]?(sign=1,A):B;if(b[0]>6)circ=[b[1]*2,b[2]*2,b[3]*2]}
+// ---- 數學 ----
+const smooth=(a,m)=>{const n=a.length,d=(2*m-1)*(2*m+1)*(2*m+3);return a.map((_,i)=>{let s=0;for(let k=-m;k<=m;k++){const j=i+k,z=j<0?2*a[0]-a[-j]:j>=n?2*a[n-1]-a[2*n-2-j]:a[j];s+=z*3*(3*m*m+3*m-1-5*k*k)/d}return s})};
+const deriv=(a,m)=>{const n=a.length;let d=0;for(let k=1;k<=m;k++)d+=2*k*k;return a.map((_,i)=>{let s=0;for(let k=-m;k<=m;k++)s+=k*a[Math.max(0,Math.min(n-1,i+k))];return s/d/DT})};
+const med5=a=>a.map((_,i)=>med([-1,0,1].map(k=>a[Math.max(0,Math.min(a.length-1,i+k))])));
+const ang=(a,b,c)=>{const x=[a[0]-b[0],a[1]-b[1]],y=[c[0]-b[0],c[1]-b[1]];return Math.acos(Math.max(-1,Math.min(1,(x[0]*y[0]+x[1]*y[1])/(Math.hypot(...x)*Math.hypot(...y)||1))))*180/Math.PI};
+const pct=(a,p)=>nm(a)[Math.round((a.length-1)*p)];
+// ---- 分析 ----
+async function model(){if(PL)return;say('下載骨架模型（第一次約 40 MB，建議用 Wi-Fi）…');const L=await import(LIB+'/vision_bundle.mjs'),f=await L.FilesetResolver.forVisionTasks(LIB+'/wasm');
+ const o=d=>({baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numPoses:1,minPoseDetectionConfidence:.7,minTrackingConfidence:.7});try{PL=await L.PoseLandmarker.createFromOptions(f,o(q.has('cpu')?'CPU':'GPU'))}catch{PL=await L.PoseLandmarker.createFromOptions(f,o('CPU'))}}
+let stamp=0;
+async function analyse(){if(busy)return;busy=true;$('run').disabled=true;let lock;try{lock=await navigator.wakeLock.request('screen')}catch{}
+ try{await model();const N=Math.floor((t1-t0)*FPS),B=[],P=[],Q=[],began=performance.now();let pos=[circ[0]/2,circ[1]/2],vel=[0,0];const r0=circ[2]/2;stamp+=1000;await seek(t0+.002);wx.drawImage(v,0,0,W,H);for(let i=0;i<12;i++){stamp+=50;PL.detectForVideo(work,stamp)}   // 先讓骨架抓穩
+  for(let i=0;i<N;i++){await seek(Math.min(v.duration-.01,t0+i*DT+.002));gray();const c=[pos[0]+vel[0],pos[1]+vel[1]],b=fit(c[0],c[1],r0,FPS<25?20:16,r0*.92|0,(r0*1.08|0)+2,.05);
+   vel=[.6*vel[0]+.4*(b[1]-pos[0]),.6*vel[1]+.4*(b[2]-pos[1])];pos=[b[1],b[2]];B.push([b[1]*2,b[2]*2]);Q.push(b[0]);
+   wx.drawImage(v,0,0,W,H);stamp+=Math.round(1000*DT);const r=PL.detectForVideo(work,stamp),l=r.landmarks[0];P.push(l?l.map(o=>[o.x*W,o.y*H,o.z]):null);
+   if(i%10===0){const s=(performance.now()-began)/1000/(i+1)*(N-i-1);say('分析中 '+Math.round(i/N*100)+'%'+(i>20?'，大約還要 '+Math.ceil(s)+' 秒':'')+'。不要離開這個畫面')}}
+  D=calc(B,P,Q);D.sec=(performance.now()-began)/1000;$('setup').hidden=true;$('res').hidden=false;$('pos').max=D.n-1;base();report();await goto_(D.reps[0]?D.reps[0].s:0);say('')
+ }catch(x){console.error(x);say('沒有算完：'+(x.message||x))}finally{busy=false;$('run').disabled=false;try{lock&&lock.release()}catch{}}}
+function calc(B,P,Q){const g=P.filter(Boolean);if(g.length){const mx=[27,28].map(j=>[med(g.map(p=>p[j][0])),med(g.map(p=>p[j][1]))]);P=P.map(p=>p&&[27,28].every((j,i)=>Math.hypot(p[j][0]-mx[i][0],p[j][1]-mx[i][1])<.08*H)?p:null)}   // 腳不該動，動了＝抓錯人或抓到背景
+ const seen=P.filter(Boolean).length/B.length,n=B.length,cm=+$('dia').value/2/circ[2],m=Math.max(2,Math.round(.13*FPS));if(P.filter(Boolean).length<n*.6)throw Error('大部分畫面抓不到人');
+ for(let i=0;i<n;i++)if(!P[i]){let j=1;while(!P[i-j]&&!P[i+j])j++;P[i]=(P[i-j]||P[i+j])}
+ const zr=mean(P.map(p=>p[24][2]+p[12][2])),zl=mean(P.map(p=>p[23][2]+p[11][2])),R=zr<=zl?1:0,J={};   // 用靠近鏡頭那一側
+ for(const[k,j]of Object.entries({S:11,E:13,W:15,H:23,K:25,A:27,F:31})){const x=smooth(med5(P.map(p=>p[j+R][0])),m),y=smooth(med5(P.map(p=>p[j+R][1])),m);J[k]=x.map((a,i)=>[a,y[i]])}
+ const bx=smooth(med5(B.map(b=>b[0])),m),by=smooth(med5(B.map(b=>b[1])),m),face=med(J.F.map((f,i)=>f[0]-J.A[i][0]))>=0?1:-1;
+ if(kind==='squat'){const bot=pct(by,.98),top=pct(by,.1),st=by.map((z,i)=>i).filter(i=>i>FPS&&by[i]<top+.12*(bot-top)),md=a=>med(st.map(i=>a[i])),k=cm/(130/Math.hypot(md(J.S.map(p=>p[0]))-md(J.A.map(p=>p[0])),md(J.S.map(p=>p[1]))-md(J.A.map(p=>p[1])))),s=[md(J.S.map(p=>p[0])),md(J.S.map(p=>p[1]))],b=[md(bx),md(by)];J.S=bx.map((x,i)=>[s[0]+(x-b[0])*k,s[1]+(by[i]-b[1])*k])}
+ let y=by.map(a=>-a*cm);const V=deriv(y.map(a=>a/100),m),lo=pct(y,.01);y=y.map(a=>a-lo);
+ const lean=J.S.map((s,i)=>Math.atan2(face*(s[0]-J.H[i][0]),J.H[i][1]-s[1])*180/Math.PI),knee=J.H.map((h,i)=>ang(h,J.K[i],J.A[i])),hip=J.S.map((s,i)=>ang(s,J.H[i],J.K[i])),ank=J.K.map((k,i)=>ang(k,J.A[i],J.F[i])),elb=J.S.map((s,i)=>ang(s,J.E[i],J.W[i])),hid=J.K.map((k,i)=>kind==='deadlift'&&Math.hypot(k[0]-bx[i],k[1]-by[i])<circ[2]);
+ const c=[];for(let i=1;i<n-1;i++)if(V[i]>.25&&V[i]>=V[i-1]&&V[i]>V[i+1])c.push(i);c.sort((a,b)=>V[b]-V[a]);const reps=[];
+ for(const k of c){if(reps.some(r=>k>=r.s-FPS*.3&&k<=r.e+FPS*.3))continue;let s=k,e=k;while(s>0&&V[s-1]>.08*V[k])s--;while(e<n-1&&V[e+1]>.08*V[k])e++;if(y[e]-y[s]<25)continue;
+  const r={s,e,rom:y[e]-y[s],mcv:(y[e]-y[s])/100/((e-s)*DT),pcv:Math.max(...V.slice(s,e+1)),sec:(e-s)*DT};let low=s;for(let i=Math.max(0,s-Math.round(.5*FPS));i<Math.min(n,s+Math.round(.35*FPS));i++)if(J.H[i][1]>J.H[low][1])low=i;r.low=low;
+  r.knee=Math.min(...knee.slice(Math.max(0,s-Math.round(.5*FPS)),s+Math.round(.35*FPS)));r.more=Math.max(...lean.slice(low,Math.max(low+1,e)))-lean[low];r.thigh=Math.atan2(J.K[low][1]-J.H[low][1],Math.abs(J.K[low][0]-J.H[low][0]))*180/Math.PI;r.elb=Math.max(...elb.slice(Math.max(0,e-Math.round(.3*FPS)),e+Math.round(.3*FPS)));
+  let st=null,bz=.02;for(let i=s+1;i<e;i++)if(V[i]<=V[i-1]&&V[i]<V[i+1]&&y[i]-y[s]<.85*r.rom){const z=Math.min(Math.max(...V.slice(s,i)),Math.max(...V.slice(i,e+1)))-V[i];if(z>=bz){bz=z;st=i}}r.stick=st;reps.push(r)}
+ reps.sort((a,b)=>a.s-b.s);const jit=B.filter((b,i)=>Math.hypot(b[0]-bx[i],b[1]-by[i])<12&&Q[i]>6).length/n;
+ return{n,seen,J,bx,by,y,V,lean,knee,hip,ank,elb,hid,reps,valid:jit,hidp:mean(hid.map(Number)),cm}}
+// ---- 畫面：左槓路線、右骨架、下曲線、最下面數字 ----
+const O=$('out'),ox=O.getContext('2d'),BC=document.createElement('canvas');let VH=960,C;
+const col={bg:'#0f2436',lean:'#8fd694',knee:'#f2a65a',hip:'#5cc8ff',ank:'#c9a7ff',v:'#6fa8ff',r:'#ff6b6b',y:'#ffd166',g:'#7be08a'},FT=(s,w='')=>`${w} ${s}px -apple-system,"PingFang TC","Heiti TC",sans-serif`;
+const best=()=>Math.max(...D.reps.map(r=>r.mcv)),slowp=()=>D.reps.length>1?1-D.reps.at(-1).mcv/best():0;
+function base(){VH=Math.min(1100,Math.round(540*H/W));O.width=1080;O.height=VH+680;BC.width=1080;BC.height=680;const b=BC.getContext('2d');b.fillStyle=col.bg;b.fillRect(0,0,1080,680);
+ const X=i=>70+i/(D.n-1)*990,A={y0:60,y1:320,lo:-30,hi:205},top=Math.max(.5,...D.reps.map(r=>r.pcv)),L=Math.max(-1.3,Math.min(...D.V))*1.1,Z={y0:390,y1:590,lo:L,hi:top*1.65};C={X,A,Z};const Y=(p,z)=>p.y1-(Math.max(p.lo,Math.min(p.hi,z))-p.lo)/(p.hi-p.lo)*(p.y1-p.y0);C.Y=Y;
+ for(const p of[A,Z]){b.fillStyle='rgba(255,255,255,.09)';for(const r of D.reps)b.fillRect(X(r.s),p.y0,X(r.e)-X(r.s),p.y1-p.y0);b.font=FT(17);b.textAlign='right';for(const g of p===A?[0,50,100,150,200]:[-1,-.5,0,.5,1,1.5])if(g>=p.lo&&g<=p.hi){b.strokeStyle=g===0&&p===Z?'#aaa':'rgba(255,255,255,.1)';b.lineWidth=1;b.beginPath();b.moveTo(70,Y(p,g));b.lineTo(1060,Y(p,g));b.stroke();b.fillStyle='#b9c7d3';b.fillText(g,62,Y(p,g)+6)}}
+ const line=(a,c,p,w=4,f=()=>true)=>{b.strokeStyle=c;b.lineWidth=w;b.beginPath();let up=true;a.forEach((z,i)=>{if(!f(i)){up=true;return}up?b.moveTo(X(i),Y(p,z)):b.lineTo(X(i),Y(p,z));up=false});b.stroke()};
+ const S=[['往前趴',D.lean,col.lean]];if(kind==='squat')S.push(['膝',D.knee,col.knee],['髖',D.hip,col.hip],['腳踝',D.ank,col.ank]);if(kind==='deadlift')S.push(['髖（虛線＝膝蓋被擋住，不準）',D.hip,col.hip]);
+ for(const[,a,c]of S)if(c===col.hip&&kind==='deadlift'){line(a,c,A,4,i=>!D.hid[i]);b.setLineDash([3,6]);line(a,c,A,2,i=>D.hid[i]);b.setLineDash([])}else line(a,c,A,c===col.ank?2:4);
+ b.textAlign='left';let x=20;b.font=FT(21,'600');b.fillStyle='#fff';b.fillText('關節角度',x,38);x+=110;for(const[s,,c]of S){b.fillStyle=c;b.fillRect(x,27,30,6);b.fillStyle='#fff';b.font=FT(19);b.fillText(s,x+38,38);x+=58+b.measureText(s).width}
+ if(kind==='press'){b.fillStyle=col.knee;b.beginPath();b.arc(x+10,31,8,0,7);b.fill();b.fillStyle='#fff';b.fillText('手肘（只標最高點）',x+28,38)}
+ b.textAlign='center';D.reps.forEach(r=>{const g=(s,i,z,c)=>{b.font=FT(18,'600');b.fillStyle=c;b.fillText(s,X(i),z)};if(kind==='squat'){g('膝'+Math.round(r.knee)+'°',r.s,Y(A,150),'#fff');g(r.more>=12?'屁股先抬':r.more>=7?'多趴'+Math.round(r.more)+'°':'一起',r.s,Y(A,-22),r.more>=12?col.r:r.more>=7?col.y:col.g)}
+  if(kind==='press'){b.fillStyle=col.knee;b.beginPath();b.arc(X(r.e),Y(A,r.elb),8,0,7);b.fill();g(Math.round(r.elb)+'°',r.e,Y(A,r.elb)-14,'#fff')}});
+ line(D.V,col.v,Z);const l=slowp(),lc=l>=.3?col.r:l>=.2?col.y:col.g;b.textAlign='left';b.font=FT(21,'600');b.fillStyle=lc;b.fillText('往上的速度 m/s'+(D.reps.length>1?'　最後一下比最快慢 '+Math.round(l*100)+'%':''),20,370);
+ b.textAlign='center';for(const r of D.reps){const z=1-r.mcv/best();b.fillStyle=z>=.3?col.r:z>=.2?col.y:'#fff';b.font=FT(20,'600');b.fillText(r.mcv.toFixed(2),X((r.s+r.e)/2),Z.y0+24);b.font=FT(16);b.fillText(r.sec.toFixed(1)+'秒',X((r.s+r.e)/2),Z.y0+46);if(r.stick!=null){b.fillStyle=col.r;const a=X(r.stick),c=Y(Z,D.V[r.stick]);b.beginPath();b.moveTo(a-9,c-9);b.lineTo(a+9,c-9);b.lineTo(a,c+7);b.fill();b.font=FT(17,'600');b.fillText('卡',a,c+28)}}
+ const F=D.reps.length?[['行程',mean(D.reps.map(r=>r.rom)).toFixed(0)+' 公分'],['最快瞬間',Math.max(...D.reps.map(r=>r.pcv)).toFixed(2)],['每下平均',mean(D.reps.map(r=>r.mcv)).toFixed(2)],['槓沒跟丟',Math.round(D.valid*100)+'%'],['骨架可用',Math.round(D.seen*100)+'%']]:[['','沒有抓到完整的一下']];F.forEach(([a,z],i)=>{const c=1080/F.length*(i+.5);b.fillStyle='#b9c7d3';b.font=FT(18);b.fillText(a,c,624);b.fillStyle='#fff';b.font=FT(26,'600');b.fillText(z,c,656)})}
+let cur=0;function draw(i){cur=i=Math.max(0,Math.min(D.n-1,i));const k=540/W;for(const x of[0,540])ox.drawImage(v,x,0,540,VH);
+ const ln=(p,off,c,w)=>{ox.strokeStyle=c;ox.lineWidth=w;ox.lineJoin='round';ox.beginPath();p.forEach((z,j)=>j?ox.lineTo(off+z[0]*k,z[1]*k):ox.moveTo(off+z[0]*k,z[1]*k));ox.stroke()},dot=(p,off,c,r)=>{ox.fillStyle=c;ox.beginPath();ox.arc(off+p[0]*k,p[1]*k,r,0,7);ox.fill()},tag=(s,x,y,f=24)=>{ox.font=FT(f,'600');ox.textAlign='left';const w=ox.measureText(s).width;x=Math.min(x,1072-w);ox.fillStyle='rgba(12,22,30,.85)';ox.fillRect(x-6,y-f,w+12,f+10);ox.fillStyle='#fff';ox.fillText(s,x,y)};
+ ox.save();ox.beginPath();ox.rect(0,0,540,VH);ox.clip();const a=Math.max(0,i-Math.round(2.5*FPS)),tr=[];for(let j=a;j<=i;j++)tr.push([D.bx[j],D.by[j]]);ln(tr,0,'#1e78ff',4);dot([D.bx[i],D.by[i]],0,'#3cff3c',7);ox.restore();
+ const J=D.J,up=D.y[i]>.8*Math.max(...D.y),pts=(kind==='squat'?['S','H','K','A','F']:kind==='deadlift'?(D.hid[i]?['S','H']:['S','H','K']):up?['H','S','E','W']:['H','S']).map(z=>J[z][i]);ln(pts,540,'#28ebeb',4);pts.forEach(p=>dot(p,540,'#fff',6));
+ const T=(s,p)=>tag(s,540+p[0]*k+12,p[1]*k+4,20);if(kind==='squat'){T('髖 '+D.hip[i].toFixed(0),J.H[i]);T('膝 '+D.knee[i].toFixed(0),J.K[i]);T('踝 '+D.ank[i].toFixed(0),J.A[i])}if(kind==='deadlift'){T('趴 '+D.lean[i].toFixed(0),J.S[i]);if(!D.hid[i])T('髖 '+D.hip[i].toFixed(0),J.H[i])}if(kind==='press'&&up)T('肘 '+D.elb[i].toFixed(0),J.E[i]);
+ tag('第 '+D.reps.filter(r=>r.s<=i).length+'/'+D.reps.length+' 下　'+(D.V[i]>=0?'+':'')+D.V[i].toFixed(2)+' m/s',16,40,28);
+ ox.drawImage(BC,0,VH);ox.fillStyle='#50f0f0';for(const p of[C.A,C.Z])ox.fillRect(C.X(i)-1,VH+p.y0,3,p.y1-p.y0);ox.font=FT(19,'600');ox.fillStyle=col.y;ox.textAlign='right';ox.fillText((i*DT).toFixed(1)+' 秒　'+(kind==='squat'?`膝 ${D.knee[i].toFixed(0)}　髖 ${D.hip[i].toFixed(0)}　`:'')+`往前趴 ${D.lean[i].toFixed(0)}`,1060,VH+370);$('pos').value=i}
+async function goto_(i){v.pause();await seek(t0+i*DT+.002);draw(i)}
+let ps=0;$('pos').oninput=async()=>{if(ps)return ps=2;do{ps=1;await goto_(+$('pos').value)}while(ps===2);ps=0};
+let playing=false;async function play(rate,whole){if(playing){playing=false;return}if(whole||cur>=D.n-2)await seek(t0);v.playbackRate=rate;playing=true;$('play').textContent='停';await v.play();await new Promise(ok=>{const f=()=>{const i=Math.round((v.currentTime-t0)*FPS);if(!playing||i>=D.n-1||v.ended){playing=false;return ok()}draw(i);requestAnimationFrame(f)};f()});v.pause();v.playbackRate=1;$('play').textContent='播放'}
+$('play').onclick=()=>play(1);$('slow').onclick=()=>play(.4);
+function report(){const u=$('sum');u.innerHTML='';const li=s=>{const e=document.createElement('li');e.textContent=s;u.append(e)},R=D.reps,l=slowp();if(!R.length)return li('沒有抓到完整的一下。檢查槓片有沒有圈對、開始和結束的時間。');
+ li(R.length+' 下，速度 '+R.map(r=>r.mcv.toFixed(2)).join('、')+' m/s');if(R.length>1)li('最後一下比最快慢 '+Math.round(l*100)+'%：'+(l>=.3?'接近力竭':l>=.2?'開始累了':'還有力'));
+ if(kind==='squat'){li('大腿離水平還差：'+R.map(r=>Math.round(r.thigh)).join('、')+' 度（0＝水平，負的＝更深）');const b=R.map((r,i)=>[i+1,r.more]).filter(z=>z[1]>=7);li(b.length?'起身時多趴：'+b.map(z=>`第 ${z[0]} 下 ${Math.round(z[1])} 度`).join('、'):'屁股和胸口一起上來')}
+ if(kind==='press')li('最高點手肘：'+R.map(r=>Math.round(r.elb)).join('、')+' 度（180＝全直）');if(kind==='deadlift')li('膝蓋有 '+Math.round(D.hidp*100)+'% 的時間被槓片擋住，那段髖的角度不準');
+ const s=R.map((r,i)=>[i+1,r.stick]).filter(z=>z[1]!=null);li(s.length?'卡住：'+s.map(z=>`第 ${z[0]} 下（${D.V[z[1]].toFixed(2)} m/s）`).join('、'):'起身途中沒有明顯卡住');if(D.valid<.9)li('槓有跟丟，這組的速度不要採用，重新圈一次槓片')}
+async function save(blob,name){const f=new File([blob],name,{type:blob.type});if(navigator.canShare&&navigator.canShare({files:[f]}))try{return await navigator.share({files:[f]})}catch(e){if(e.name==='AbortError')return}const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),6e4)}
+$('png').onclick=()=>O.toBlob(b=>save(b,'動作分析.png'),'image/png');$('pdf').onclick=()=>print();
+let clip=null;$('mp4').onclick=async()=>{if(clip){const c=clip;clip=null;$('mp4').textContent='存影片';return save(c.b,c.n)}if(playing||busy)return;const T=['video/mp4','video/webm;codecs=vp9','video/webm'].find(x=>window.MediaRecorder&&MediaRecorder.isTypeSupported(x));if(!T)return say('這個瀏覽器不能存影片，用螢幕錄影');
+ busy=true;say('錄影中，會從頭播一次');const parts=[],m=new MediaRecorder(O.captureStream(30),{mimeType:T,videoBitsPerSecond:8e6});m.ondataavailable=e=>e.data.size&&parts.push(e.data);const end=new Promise(r=>m.onstop=r);m.start(500);await play(1,true);m.stop();await end;busy=false;clip={b:new Blob(parts,{type:T.split(';')[0]}),n:'動作分析.'+(T.includes('mp4')?'mp4':'webm')};$('mp4').textContent='影片好了，按這裡存';say('')};
+$('again').onclick=()=>{playing=false;clip=null;$('mp4').textContent='存影片';$('res').hidden=true;$('setup').hidden=false;circ=null;seek(+$('seek').value).then(paint);label()};$('run').onclick=analyse;
+window.T={get D(){return D},set(a,b,c,k,d){t0=a;t1=b;kind=k;$('dia').value=d;circ=c},snap,seek,paint,label,analyse,get clip(){return clip},get circ(){return circ},play};
+</script></body></html>
