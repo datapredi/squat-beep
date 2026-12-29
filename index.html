@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#0f2436">
+<title>深蹲深度嗶嗶</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#0f2436;color:#eef4f8;font:18px/1.6 -apple-system,"PingFang TC",sans-serif;padding:calc(env(safe-area-inset-top) + 18px) 18px calc(env(safe-area-inset-bottom) + 28px);max-width:560px;margin:auto}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:28px 0 8px}
+p{margin:6px 0;color:#b9c7d3}ol{margin:8px 0;padding-left:24px;color:#b9c7d3}
+button{font:inherit;font-weight:600;border:0;border-radius:14px;padding:14px;width:100%;background:#1f4059;color:#fff}
+button.go{background:#7be08a;color:#0b2212;font-size:24px;padding:20px;margin-top:16px}
+.row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.row button.on{background:#ffd166;color:#2b2000}
+#msg{color:#ffd166;min-height:1.6em}
+#run{position:fixed;inset:0;background:#0f2436;display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;user-select:none;-webkit-user-select:none;touch-action:none}
+#run.hit{background:#1c6b35}
+#big{font-size:120px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}#sub{font-size:24px}#cnt{font-size:30px;margin-top:20px}
+#hold{margin-top:48px;background:#5b2b34;max-width:320px}
+.set{background:#17324a;border-radius:14px;padding:12px 14px;margin:10px 0}.set b{display:block}
+.bar{display:flex;align-items:center;gap:8px;font-size:16px}.bar i{height:12px;border-radius:6px;background:#7be08a}.bar i.no{background:#ffd166}.bar span{white-space:nowrap}
+</style></head><body>
+<h1>深蹲深度嗶嗶</h1><p>蹲到你設定的深度就叫一聲。</p>
+<h2>怎麼用</h2>
+<ol><li>手機直的綁在大腿外側，螢幕朝外，綁緊</li><li>按「開始」，允許動作感測，10 秒內站直不動</li><li>聽到兩聲就可以蹲；蹲到了叫一聲高音</li><li>站起來時聽到低音兩聲＝那一下不夠深</li></ol>
+<h2>離大腿水平還差幾度就叫</h2>
+<div class="row" id="tol"></div>
+<h2>聲音</h2><button id="test">試聽</button>
+<button class="go" id="start">開始</button><p id="msg"></p>
+<h2>校正水平（可以不做）</h2>
+<p id="cal"></p><button id="calib">蹲到水平，記住那個角度</button><button id="reset" style="margin-top:8px;background:none;color:#b9c7d3">清掉校正，用 90 度</button>
+<h2>紀錄</h2><div id="log"></div><button id="clear" style="background:none;color:#b9c7d3">清掉全部紀錄</button>
+<p>紀錄只存在這支手機。角度是大腿的傾斜，差幾度正常，第一次請跟側面影片對一下。下背捲起來就停，不要為了聲音硬蹲。</p>
+<div id="run"><div id="sub"></div><div id="big"></div><div id="cnt"></div><button id="hold">按住 1 秒停止</button></div>
+<script>
+const $=i=>document.getElementById(i),DEMO=new URLSearchParams(location.search).has('demo'),store={
+ get(k,d){try{return JSON.parse(localStorage.getItem('sb_'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('sb_'+k,JSON.stringify(v))}catch{}}};
+let tol=store.get('tol',10),full=store.get('full',90),sets=store.get('sets',[]),ac,lock,S=null,buf=[],lastEv=0;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+// ---- 聲音 ----
+function audio(){try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
+ ac=ac||new(window.AudioContext||window.webkitAudioContext)();if(ac.state!=='running')ac.resume()}
+function tone(f,at=0,len=.18,v=.9){if(!ac)return;const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+at;o.type='square';o.frequency.value=f;
+ g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(v*.5,t+.008);g.gain.setValueAtTime(v*.5,t+len-.02);g.gain.linearRampToValueAtTime(0,t+len);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+len)}
+const snd={hit(){tone(1400,0,.25)},shallow(){tone(330,0,.16);tone(330,.24,.16)},ready(){tone(880,0,.12);tone(1175,.18,.2)},tick(){tone(600,0,.06,.4)},end(){tone(660,0,.4)},bad(){tone(220,0,.7)}};
+// ---- 感測：重力方向（手機座標），跟怎麼綁、面向哪裡無關 ----
+const R=Math.PI/180,dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],norm=a=>{const n=Math.hypot(...a)||1;return a.map(x=>x/n)};
+const up=(b,g)=>[-Math.cos(b*R)*Math.sin(g*R),Math.sin(b*R),Math.cos(b*R)*Math.cos(g*R)];
+const angle=(a,b)=>Math.acos(Math.max(-1,Math.min(1,dot(a,b))))/R;
+function onOri(e){if(e.beta==null)return;const u=up(e.beta,e.gamma),t=performance.now();lastEv=t;buf.push([t,u]);while(buf.length&&t-buf[0][0]>1000)buf.shift();if(S&&S.on)track(u)}
+async function sensor(){audio();
+ if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission){let r;try{r=await DeviceOrientationEvent.requestPermission()}catch(e){r='denied'}
+  if(r!=='granted')throw'沒有拿到動作感測的權限。把 Safari 這個分頁關掉重開，再按一次「允許」。'}
+ window.removeEventListener('deviceorientation',onOri);window.addEventListener('deviceorientation',onOri);
+ if(DEMO)demo();
+ try{lock=await navigator.wakeLock.request('screen')}catch{lock=null}
+ const t=performance.now();while(!buf.length&&performance.now()-t<2000)await wait(100);
+ if(!buf.length)throw'收不到動作感測。請用手機開，不要用電腦。'}
+function still(){const m=norm(buf.reduce((a,[,u])=>a.map((x,i)=>x+u[i]),[0,0,0]));return{m,sp:Math.max(...buf.map(([,u])=>angle(u,m)))}}
+async function count(sec,text){for(let i=sec;i>0;i--){if(!S||S.quit)return false;$('sub').textContent=text;$('big').textContent=i;snd.tick();await wait(1000)}return!!S&&!S.quit}
+async function capture(sec,text){if(!await count(sec,text))return null;
+ for(let k=0;k<8;k++){const s=still();if(buf.length>5&&s.sp<3)return s.m;$('sub').textContent='不要動…';$('big').textContent='…';await wait(700);if(!S||S.quit)return null}
+ throw'一直在晃，沒記到站直的角度。綁緊一點再試一次。'}
+function show(on){$('run').style.display=on?'flex':'none';$('run').classList.remove('hit');$('cnt').textContent=''}
+// ---- 一組 ----
+function track(u){const a=S.a=angle(u,S.zero),left=full-a;
+ $('big').textContent=(left>0?Math.round(left):0)+'°';$('sub').textContent=left>0?'離水平還差':'到水平了';
+ if(!S.down&&a>40){S.down=true;S.max=a;S.hit=false}
+ if(S.down){S.max=Math.max(S.max,a);
+  if(!S.hit&&left<=tol){S.hit=true;snd.hit();$('run').classList.add('hit')}
+  if(a<25){S.down=false;$('run').classList.remove('hit');
+   if(S.max>=50){S.reps.push({left:Math.round(full-S.max),ok:S.hit});if(!S.hit)snd.shallow();$('cnt').textContent='第 '+S.reps.length+' 下'}}}}
+async function guard(fn){$('msg').textContent='';if(S)return;S={reps:[]};show(true);$('big').textContent='…';$('sub').textContent='';
+ try{await sensor();await fn()}catch(e){snd.bad();$('msg').textContent=typeof e==='string'?e:'出錯了：'+e.message;stop()}}
+$('start').onclick=()=>guard(async()=>{const z=await capture(DEMO?2:10,'綁好、站直不動');if(!z)return;S.zero=z;S.on=true;snd.ready();$('cnt').textContent='可以蹲了'});
+$('calib').onclick=()=>guard(async()=>{const z=await capture(DEMO?2:10,'綁好、站直不動');if(!z)return;snd.ready();const h=await capture(8,'蹲到水平，停住');if(!h)return;
+ const a=angle(z,h);if(a<50||a>125)throw'量到 '+Math.round(a)+' 度，不像大腿水平，沒有存。再試一次。';full=Math.round(a);store.set('full',full);snd.end();stop();$('msg').textContent='校正好了：水平＝'+full+' 度'});
+function stop(){if(S){S.quit=true;if(S.reps.length){sets.unshift({t:Date.now(),tol,reps:S.reps});sets=sets.slice(0,60);store.set('sets',sets)}}
+ S=null;window.removeEventListener('deviceorientation',onOri);buf=[];clearInterval(window._d);try{lock&&lock.release()}catch{}lock=null;show(false);draw()}
+let ht;$('hold').addEventListener('pointerdown',()=>{$('hold').textContent='繼續按著…';ht=setTimeout(()=>{snd.end();stop()},1000)});
+for(const e of['pointerup','pointerleave','pointercancel'])$('hold').addEventListener(e,()=>{clearTimeout(ht);$('hold').textContent='按住 1 秒停止'});
+document.addEventListener('visibilitychange',async()=>{if(!document.hidden&&S){audio();try{lock=await navigator.wakeLock.request('screen')}catch{}}});
+// ---- 畫面 ----
+function draw(){$('tol').innerHTML='';for(const v of[15,10,5,0]){const b=document.createElement('button');b.textContent=v?v+'°':'水平';b.className=v===tol?'on':'';b.onclick=()=>{tol=v;store.set('tol',v);draw()};$('tol').append(b)}
+ $('cal').textContent=full===90?'現在：大腿從站直轉 90 度＝水平。':'現在：你校正過，水平＝'+full+' 度。';$('log').innerHTML='';
+ if(!sets.length)$('log').textContent='還沒有紀錄';
+ for(const s of sets){const d=document.createElement('div');d.className='set';const L=s.reps.map(r=>r.left),b=document.createElement('b');
+  b.textContent=new Date(s.t).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+'　'+s.reps.length+' 下，最深最淺差 '+(Math.max(...L)-Math.min(...L))+' 度';d.append(b);
+  s.reps.forEach((r,i)=>{const q=document.createElement('div');q.className='bar';const n=document.createElement('span'),x=document.createElement('i'),m=document.createElement('span');
+   n.textContent=i+1;x.style.width=Math.max(6,Math.min(60,(90-r.left)/100*60))+'%';if(!r.ok)x.className='no';m.textContent=r.left>0?'差 '+r.left+'°':r.left<0?'過 '+-r.left+'°':'水平';q.append(n,x,m);d.append(q)});$('log').append(d)}}
+$('test').onclick=()=>{audio();snd.hit();setTimeout(()=>snd.shallow(),900)};
+$('reset').onclick=()=>{full=90;store.set('full',90);draw()};
+$('clear').onclick=()=>{if(confirm('全部紀錄都清掉？')){sets=[];store.set('sets',sets);draw()}};
+// ?demo：電腦上用假資料試（5 下，最低 92、82、70、85、95 度；中間走兩步 30 度不該算）
+function demo(){const D=[92,82,70,85,95],t0=performance.now();window._d=setInterval(()=>{const t=(performance.now()-t0)/1000-4;let a=0;
+ if(t>0&&t<2)a=30*Math.abs(Math.sin(t*3));else if(t>=2){const k=Math.floor((t-2)/3),x=((t-2)%3)/2;if(k<5&&x<1)a=D[k]*Math.sin(Math.PI*x)**2}
+ // 手機直的綁：重力在 beta-gamma 之間轉；過 90 度時 beta 會翻過去
+ onOri({beta:90-a,gamma:0})},16)}
+draw();
+</script></body></html>
